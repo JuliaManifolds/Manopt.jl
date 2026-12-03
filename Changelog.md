@@ -12,11 +12,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 * `cma_es` and `CMAESState` accept the keyword `warn_nonpositive_eigenvalues` (`:Once`, `:Always` or `:Never`)
   to set how often the solver warns when the covariance matrix has nonpositive eigenvalues.
+* `cma_es` accepts the keyword `initial_covariance_matrix`, the covariance matrix to start from,
+  either a symmetric positive definite matrix or a multiple of the identity like `4I` (default `I`).
+* `CMAESState` checks that the covariance matrix it is given is symmetric positive definite and fits the basis.
 
 ### Changed
 
 * `cma_es` warns about nonpositive eigenvalues of the covariance matrix once per run by default, instead of in every iteration
   they occur; use `warn_nonpositive_eigenvalues = :Always` for the previous behavior.
+
+### Fixed
+
+* Solving again with the `CMAESState` of a finished run starts from the covariance matrix given to the state,
+  not from the one adapted in the previous run, which could also throw a `DomainError` when rounding made its eigenvalues slightly negative.
 
 ## [1.0.0] November 25, 2026
 

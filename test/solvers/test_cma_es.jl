@@ -145,9 +145,13 @@ flat_example(::AbstractManifold, p) = 0.0
         @test st_flat.nonpositive_eigenvalues_warned
         @test contains(repr(st_flat), "warn_nonpositive_eigenvalues = :Once")
         @test contains(Manopt.status_summary(st_flat), "warn_nonpositive_eigenvalues: Once")
-        # a new run warns again
+        # a new run warns again and starts from the initial covariance matrix, not the adapted one
+        @test norm(st_flat.covariance_matrix) < 1.0e-20
         Manopt.initialize_solver!(DefaultManoptProblem(M, ManifoldCostObjective(flat_example)), st_flat)
         @test !st_flat.nonpositive_eigenvalues_warned
+        @test st_flat.covariance_matrix == Matrix(I, 2, 2)
+        @test st_flat.last_variances == [1.0, 1.0]
+        @test st_flat.covariance_matrix_cond == 1.0
         # `:Always` warns in every iteration it happens
         always_logger = Test.TestLogger(; min_level = Logging.Warn)
         with_logger(always_logger) do
@@ -219,17 +223,58 @@ flat_example(::AbstractManifold, p) = 0.0
         @test Manopt.is_active_stopping_criterion(sc9)
         @test [sc8(mp_flat, st, k) for k in 1:3] == [false, false, true]
     end
-    @testset "The covariance matrix of the state is kept" begin
+    @testset "Initial covariance matrix" begin
         M2 = Euclidean(2)
         C0 = [4.0 1.0; 1.0 2.0]
-        st = CMAESState(
+        st_from(C) = CMAESState(
             M2, [2.0, 2.0], 2, 5, 1.5, 0.1, 0.2, 0.3, 0.4, 1.0, 1.2, StopAfterIteration(1),
-            copy(C0), 1.0, [0.6, 0.4, 0.0, -0.3, -0.7],
+            C, 1.0, [0.6, 0.4, 0.0, -0.3, -0.7],
         )
-        Manopt.initialize_solver!(DefaultManoptProblem(M2, ManifoldCostObjective((M, p) -> sum(abs2, p))), st)
+        st = st_from(C0)
+        # the state works on a copy
+        @test st.initial_covariance_matrix == C0 && st.initial_covariance_matrix !== C0
+        mp2 = DefaultManoptProblem(M2, ManifoldCostObjective((M, p) -> sum(abs2, p)))
+        Manopt.initialize_solver!(mp2, st)
         @test st.covariance_matrix == C0
         @test st.deviations ≈ sqrt.(eigvals(Symmetric(C0)))
         @test st.covariance_matrix_cond ≈ cond(C0)
+        # after a step the matrix is adapted, a new run starts from the given one again
+        Manopt.step_solver!(mp2, st, 1)
+        @test st.covariance_matrix != C0
+        @test st.initial_covariance_matrix == C0
+        @test startswith(repr(st), "CMAESState(M, $(st.p_m), 2, 5, ")
+        @test contains(repr(st), "StopAfterIteration(1), $(C0), ")
+        Manopt.initialize_solver!(mp2, st)
+        @test st.covariance_matrix == C0
+        # the matrix has to fit the number of coordinates and be symmetric positive definite
+        @test_throws DimensionMismatch st_from(Matrix(1.0I, 3, 3))
+        @test_throws ArgumentError st_from([1.0 0.0; 0.0 -1.0])
+        @test_throws ArgumentError st_from([1.0 0.5; 0.0 1.0])
+        # a slightly negative eigenvalue, as rounding can produce, is handled at initialization
+        st1 = st_from([1.0 0.0; 0.0 1.0])
+        st1.initial_covariance_matrix .= [1.0 0.0; 0.0 -1.0e-45]
+        Manopt.initialize_solver!(mp2, st1)
+        @test st1.deviations == [0.0, 1.0]
+        @test st1.covariance_matrix_cond ≈ 1.0e45
+        # `cma_es` forwards the keyword
+        fq(M, p) = sum(abs2, p .- 1)
+        kw = (; stopping_criterion = StopAfterIteration(20), return_state = true)
+        o0 = cma_es(M2, fq, [2.0, 2.0]; rng = StableRNG(42), kw...)
+        oI = cma_es(M2, fq, [2.0, 2.0]; rng = StableRNG(42), initial_covariance_matrix = I, kw...)
+        oC = cma_es(M2, fq, [2.0, 2.0]; rng = StableRNG(42), initial_covariance_matrix = C0, kw...)
+        @test Manopt.get_state(oC).initial_covariance_matrix == C0
+        @test get_iterate(oI) == get_iterate(o0)
+        @test get_iterate(oC) != get_iterate(o0)
+        # multiples of the identity are accepted
+        o4I = cma_es(M2, fq, [2.0, 2.0]; rng = StableRNG(42), initial_covariance_matrix = 4I, kw...)
+        @test Manopt.get_state(o4I).initial_covariance_matrix == [4.0 0.0; 0.0 4.0]
+        # and invalid matrices are rejected
+        @test_throws DimensionMismatch cma_es(M2, fq, [2.0, 2.0]; initial_covariance_matrix = Matrix(1.0I, 3, 3))
+        @test_throws ArgumentError cma_es(M2, fq, [2.0, 2.0]; initial_covariance_matrix = -I)
+        # it is converted to the number type of the parameters
+        oCi = cma_es(M2, fq, [2.0, 2.0]; rng = StableRNG(42), initial_covariance_matrix = [4 1; 1 2], kw...)
+        @test Manopt.get_state(oCi).initial_covariance_matrix isa Matrix{Float64}
+        @test get_iterate(oCi) == get_iterate(oC)
     end
     @testset "Objectives and numbers as points" begin
         M = Euclidean(2)
