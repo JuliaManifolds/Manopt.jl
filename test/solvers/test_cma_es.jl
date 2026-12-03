@@ -1,5 +1,5 @@
 using Manopt, ManifoldsBase, Manifolds, Test
-using LinearAlgebra, Random
+using LinearAlgebra, Logging, Random, StableRNGs
 
 """
     griewank(::AbstractManifold, p)
@@ -30,14 +30,14 @@ flat_example(::AbstractManifold, p) = 0.0
     @testset "Euclidean CMA-ES" begin
         M = Euclidean(2)
 
-        p1 = cma_es(M, griewank, [10.0, 10.0]; σ = 10.0, rng = MersenneTwister(123))
+        p1 = cma_es(M, griewank, [10.0, 10.0]; σ = 10.0, rng = StableRNG(123))
         @test griewank(M, p1) < 0.1
 
-        p1 = cma_es(M, griewank; σ = 10.0, rng = MersenneTwister(123))
+        p1 = cma_es(M, griewank; σ = 10.0, rng = StableRNG(123))
         @test griewank(M, p1) < 0.25
 
         p1 = [10.0, 10.0]
-        r1 = cma_es!(M, griewank, p1; σ = 10.0, rng = MersenneTwister(123))
+        r1 = cma_es!(M, griewank, p1; σ = 10.0, rng = StableRNG(123))
         @test r1 === p1 # in-place: the passed point holds the result (best visited)
         @test griewank(M, p1) < 0.2
 
@@ -57,7 +57,7 @@ flat_example(::AbstractManifold, p) = 0.0
                 M, griewank, [10.0, 10.0];
                 callbacks = cb,
                 stopping_criterion = StopAfterIteration(1),
-                rng = MersenneTwister(123),
+                rng = StableRNG(123),
             )
             @test sk_record == [
                 (:BeforeInit, 0),
@@ -71,7 +71,7 @@ flat_example(::AbstractManifold, p) = 0.0
         end
 
         o_d = cma_es(
-            M, divergent_example, [10.0, 10.0]; σ = 10.0, rng = MersenneTwister(123),
+            M, divergent_example, [10.0, 10.0]; σ = 10.0, rng = StableRNG(123),
             return_state = true,
         )
         div_sc = only(get_active_stopping_criteria(o_d.stop))
@@ -81,7 +81,7 @@ flat_example(::AbstractManifold, p) = 0.0
 
         o_d = cma_es(
             M, poorly_conditioned_example, [10.0, 10.0];
-            σ = 10.0, rng = MersenneTwister(123), return_state = true,
+            σ = 10.0, rng = StableRNG(123), return_state = true,
         )
         condcov_sc = only(get_active_stopping_criteria(o_d.stop))
         @test condcov_sc isa StopWhenCovarianceIllConditioned
@@ -91,7 +91,7 @@ flat_example(::AbstractManifold, p) = 0.0
         o_flat = cma_es(
             M, flat_example, [10.0, 10.0]; σ = 10.0,
             stopping_criterion = StopAfterIteration(500) | StopWhenBestCostInGenerationConstant{Float64}(5),
-            rng = MersenneTwister(123), return_state = true,
+            rng = StableRNG(123), return_state = true,
         )
         flat_sc = only(get_active_stopping_criteria(o_flat.stop))
         @test flat_sc isa StopWhenBestCostInGenerationConstant
@@ -101,7 +101,7 @@ flat_example(::AbstractManifold, p) = 0.0
         o_flat = cma_es(
             M, flat_example, [10.0, 10.0]; σ = 10.0,
             stopping_criterion = StopAfterIteration(500) | StopWhenEvolutionStagnates(5, 100, 0.3),
-            rng = MersenneTwister(123), return_state = true,
+            rng = StableRNG(123), return_state = true,
         )
         flat_sc = only(get_active_stopping_criteria(o_flat.stop))
         @test flat_sc isa StopWhenEvolutionStagnates
@@ -111,7 +111,7 @@ flat_example(::AbstractManifold, p) = 0.0
         o_flat = cma_es(
             M, flat_example, [10.0, 10.0]; σ = 10.0,
             stopping_criterion = StopAfterIteration(1000) | StopWhenPopulationStronglyConcentrated(1.0e-5),
-            rng = MersenneTwister(12), return_state = true,
+            rng = StableRNG(12), return_state = true,
         )
         flat_sc = only(get_active_stopping_criteria(o_flat.stop))
         @test flat_sc isa StopWhenPopulationStronglyConcentrated
@@ -121,7 +121,7 @@ flat_example(::AbstractManifold, p) = 0.0
         o_flat = cma_es(
             M, flat_example, [10.0, 10.0]; σ = 10.0,
             stopping_criterion = StopAfterIteration(500) | StopWhenPopulationCostConcentrated(1.0e-5, 5),
-            rng = MersenneTwister(123), return_state = true,
+            rng = StableRNG(123), return_state = true,
         )
         flat_sc = only(get_active_stopping_criteria(o_flat.stop))
         @test flat_sc isa StopWhenPopulationCostConcentrated
@@ -129,19 +129,40 @@ flat_example(::AbstractManifold, p) = 0.0
         @test startswith(repr(flat_sc), "StopWhenPopulationCostConcentrated(")
 
         # test handling of negative covariance matrix eigenvalues
-        @test_warn "Covariance matrix has nonpositive eigenvalues" o_flat = cma_es(
+        neg_eig_run(; kwargs...) = cma_es(
             M, flat_example, [10.0, 10.0]; σ = 10.0,
             stopping_criterion = StopAfterIteration(10000) | StopWhenPopulationStronglyConcentrated(1.0e-14),
-            rng = MersenneTwister(13), return_state = true,
+            rng = StableRNG(13), return_state = true, kwargs...,
         )
+        # by default the warning is issued once per run
+        o_flat = @test_logs (:warn, r"^Covariance matrix has nonpositive eigenvalues.*suppressed") neg_eig_run()
         flat_sc = only(get_active_stopping_criteria(o_flat.stop))
         @test flat_sc isa StopWhenPopulationStronglyConcentrated
         @test Manopt.indicates_convergence(flat_sc)
         @test startswith(repr(flat_sc), "StopWhenPopulationStronglyConcentrated(")
+        st_flat = Manopt.get_state(o_flat)
+        @test st_flat.warn_nonpositive_eigenvalues === :Once
+        @test st_flat.nonpositive_eigenvalues_warned
+        @test contains(repr(st_flat), "warn_nonpositive_eigenvalues = :Once")
+        @test contains(Manopt.status_summary(st_flat), "warn_nonpositive_eigenvalues: Once")
+        # a new run warns again
+        Manopt.initialize_solver!(DefaultManoptProblem(M, ManifoldCostObjective(flat_example)), st_flat)
+        @test !st_flat.nonpositive_eigenvalues_warned
+        # `:Always` warns in every iteration it happens
+        always_logger = Test.TestLogger(; min_level = Logging.Warn)
+        with_logger(always_logger) do
+            neg_eig_run(; warn_nonpositive_eigenvalues = :Always)
+        end
+        @test length(always_logger.logs) > 1
+        @test all(l -> startswith(l.message, "Covariance matrix has nonpositive eigenvalues"), always_logger.logs)
+        @test !any(l -> contains(l.message, "suppressed"), always_logger.logs)
+        # `:Never` does not warn, but takes the same path
+        o_no = @test_logs min_level = Logging.Warn neg_eig_run(; warn_nonpositive_eigenvalues = :Never)
+        @test get_iterate(o_no) == get_iterate(o_flat)
     end
     @testset "Spherical CMA-ES" begin
         M = Sphere(2)
-        p1 = cma_es(M, griewank, [0.0, 1.0, 0.0]; σ = 1.0, rng = MersenneTwister(123))
+        p1 = cma_es(M, griewank, [0.0, 1.0, 0.0]; σ = 1.0, rng = StableRNG(123))
         @test griewank(M, p1) < 0.17
     end
     @testset "Special Stopping Criteria" begin
@@ -170,7 +191,7 @@ flat_example(::AbstractManifold, p) = 0.0
         # a reused criterion starts counting from zero again
         st = Manopt.get_state(
             cma_es(
-                M, flat_example, [10.0, 10.0]; σ = 10.0, rng = MersenneTwister(123),
+                M, flat_example, [10.0, 10.0]; σ = 10.0, rng = StableRNG(123),
                 stopping_criterion = StopAfterIteration(20) | StopWhenBestCostInGenerationConstant{Float64}(5),
                 return_state = true,
             )
@@ -215,24 +236,24 @@ flat_example(::AbstractManifold, p) = 0.0
         p0 = [1.0, 1.0]
         # the allocating entry also takes an objective, like the in-place one
         mco = ManifoldCostObjective(griewank)
-        q = cma_es(M, mco, p0; rng = MersenneTwister(123))
+        q = cma_es(M, mco, p0; rng = StableRNG(123))
         q2 = copy(M, p0)
-        cma_es!(M, mco, q2; rng = MersenneTwister(123))
+        cma_es!(M, mco, q2; rng = StableRNG(123))
         @test isapprox(M, q, q2)
         # and a manifold whose points are numbers works
         Mc = Circle()
         fc(N, r) = (r - 0.3)^2
-        qc = cma_es(Mc, fc, 0.5; rng = MersenneTwister(1))
+        qc = cma_es(Mc, fc, 0.5; rng = StableRNG(1))
         @test qc isa Float64
         @test isapprox(Mc, qc, 0.3; atol = 1.0e-6)
         # the number types of the point and of σ are free
         fq(M, p) = sum(abs2, p .- 1)
         kw = (; stopping_criterion = StopAfterIteration(20))
-        q64 = cma_es(M, fq, [2.0, 2.0]; rng = MersenneTwister(42), kw...)
-        q32 = cma_es(M, fq, Float32[2.0, 2.0]; rng = MersenneTwister(42), kw...)
+        q64 = cma_es(M, fq, [2.0, 2.0]; rng = StableRNG(42), kw...)
+        q32 = cma_es(M, fq, Float32[2.0, 2.0]; rng = StableRNG(42), kw...)
         @test q32 isa Vector{Float32}
         @test q32 ≈ q64
-        @test cma_es(M, fq, [2.0, 2.0]; σ = 1.0f0, rng = MersenneTwister(42), kw...) == q64
-        @test cma_es(M, fq, [2.0, 2.0]; σ = 1, rng = MersenneTwister(42), kw...) == q64
+        @test cma_es(M, fq, [2.0, 2.0]; σ = 1.0f0, rng = StableRNG(42), kw...) == q64
+        @test cma_es(M, fq, [2.0, 2.0]; σ = 1, rng = StableRNG(42), kw...) == q64
     end
 end

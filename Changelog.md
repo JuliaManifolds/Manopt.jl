@@ -6,6 +6,18 @@ The file was started with Version `0.4`.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.1] unreleased
+
+### Added
+
+* `cma_es` and `CMAESState` accept the keyword `warn_nonpositive_eigenvalues` (`:Once`, `:Always` or `:Never`)
+  to set how often the solver warns when the covariance matrix has nonpositive eigenvalues.
+
+### Changed
+
+* `cma_es` warns about nonpositive eigenvalues of the covariance matrix once per run by default, instead of in every iteration
+  they occur; use `warn_nonpositive_eigenvalues = :Always` for the previous behavior.
+
 ## [1.0.0] November 25, 2026
 
 ### Added

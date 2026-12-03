@@ -43,6 +43,9 @@ $(_fields(:stopping_criterion; name = "stop"))
 $(_fields(:vector_transport_method))
 * `basis`                       a real coefficient basis for covariance matrix
 * `rng`                         RNG for generating new points
+* `warn_nonpositive_eigenvalues` how often to warn when the covariance matrix has nonpositive eigenvalues:
+  `:Once` per solver run (default), `:Always`, that is in every iteration it happens, or `:Never`
+* `nonpositive_eigenvalues_warned` whether that warning was already issued in the current run
 
 # Constructor
 
@@ -67,6 +70,7 @@ $(_fields(:vector_transport_method))
         vector_transport_method::TVTM=default_vector_transport_method(M, typeof(p_m)),
         basis::TB=default_basis(M, typeof(p_m)),
         rng::TRng=default_rng(),
+        warn_nonpositive_eigenvalues::Symbol=:Once,
     ) where {
         P,
         TParams<:Real,
@@ -120,6 +124,8 @@ mutable struct CMAESState{
     vector_transport_method::TVTM
     basis::TB
     rng::TRng
+    warn_nonpositive_eigenvalues::Symbol
+    nonpositive_eigenvalues_warned::Bool
 end
 
 function CMAESState(
@@ -143,6 +149,7 @@ function CMAESState(
         vector_transport_method::TVTM = default_vector_transport_method(M, typeof(p_m)),
         basis::TB = default_basis(M, P),
         rng::TRng = default_rng(),
+        warn_nonpositive_eigenvalues::Symbol = :Once,
     ) where {
         P,
         TParams <: Real,
@@ -198,6 +205,8 @@ function CMAESState(
         vector_transport_method,
         basis,
         rng,
+        warn_nonpositive_eigenvalues,
+        false,
     )
 end
 
@@ -210,7 +219,8 @@ function Base.show(io::IO, s::CMAESState)
     print(io, "CMAESState(M, ", s.p_m, ", ", s.μ, ", ", s.λ, ", ", s.μ_eff, ", ", s.c_1, ", ", s.c_c, ", ", s.c_μ, ", ", s.c_σ, ", ", s.c_m, ", ", s.d_σ, ", ")
     print(io, status_summary(s.stop; context = :short), ", ", s.covariance_matrix, ", ", s.σ, ", ", s.recombination_weights, "; ")
     print(io, "callbacks = ", s.callbacks, ", retraction_method = ", s.retraction_method, ", vector_transport_method = ", s.vector_transport_method)
-    return print(io, ", basis = ", s.basis, ", rng = ", s.rng, ")")
+    print(io, ", basis = ", s.basis, ", rng = ", s.rng)
+    return print(io, ", warn_nonpositive_eigenvalues = :", s.warn_nonpositive_eigenvalues, ")")
 end
 
 function status_summary(s::CMAESState; context::Symbol = :default)
@@ -234,6 +244,7 @@ function status_summary(s::CMAESState; context::Symbol = :default)
     * retraction method:         $(s.retraction_method)
     * vector transport method:   $(s.vector_transport_method)
     * basis:                     $(s.basis)
+    * warn_nonpositive_eigenvalues: $(s.warn_nonpositive_eigenvalues)
 
     ## Current values
     * p_obj:                      $(s.p_obj)
@@ -253,10 +264,22 @@ end
 get_iterate(s::CMAESState) = s.p
 
 function initialize_solver!(::AbstractManoptProblem, s::CMAESState)
+    s.nonpositive_eigenvalues_warned = false
     s.covariance_matrix_eigen = eigen(Symmetric(s.covariance_matrix))
     s.deviations .= sqrt.(s.covariance_matrix_eigen.values)
     s.covariance_matrix_cond =
         maximum(s.covariance_matrix_eigen.values) / minimum(s.covariance_matrix_eigen.values)
+    return s
+end
+function _warn_nonpositive_eigenvalues!(s::CMAESState)
+    (s.warn_nonpositive_eigenvalues === :Never) && return s
+    (s.warn_nonpositive_eigenvalues === :Once && s.nonpositive_eigenvalues_warned) && return s
+    msg = "Covariance matrix has nonpositive eigenvalues; try reformulating the objective, modifying stopping criteria or adjusting optimization parameters to avoid this."
+    if s.warn_nonpositive_eigenvalues === :Once
+        msg *= " Further warnings of this kind are suppressed for this run, set `warn_nonpositive_eigenvalues = :Always` to get all of them."
+    end
+    @warn msg
+    s.nonpositive_eigenvalues_warned = true
     return s
 end
 function step_solver!(mp::AbstractManoptProblem, s::CMAESState, k::Int)
@@ -269,7 +292,7 @@ function step_solver!(mp::AbstractManoptProblem, s::CMAESState, k::Int)
     D2, B = s.covariance_matrix_eigen # assuming eigendecomposition has already been completed
     min_eigval, max_eigval = extrema(abs.(D2))
     if minimum(D2) <= 0
-        @warn "Covariance matrix has nonpositive eigenvalues; try reformulating the objective, modifying stopping criteria or adjusting optimization parameters to avoid this."
+        _warn_nonpositive_eigenvalues!(s)
         # replace nonpositive variances with last positive entries; this is the approach used by pycma
         nonpos_inds = D2 .<= 0
         D2[nonpos_inds] .= s.last_variances[nonpos_inds]
@@ -393,6 +416,9 @@ $(_kwargs(:callbacks; add_properties = [:process_note]))
 $(_kwargs([:retraction_method, :vector_transport_method]))
 * `basis=`[`default_basis`](@extref `ManifoldsBase.default_basis-Union{Tuple{T}, Tuple{AbstractManifold, Type{T}}} where T`)`(M, typeof(p))`: a basis used to represent the covariance matrix in coordinates
 * `rng=default_rng()`: random number generator for generating new points on `M`
+* `warn_nonpositive_eigenvalues=:Once`: how often to warn when the covariance matrix has nonpositive
+  eigenvalues, which are then replaced by the last positive ones: `:Once` per solver run,
+  `:Always`, that is in every iteration it happens, or `:Never`
 
 $(_note(:OtherKeywords))
 
@@ -456,6 +482,7 @@ function cma_es!(
         basis::AbstractBasis = default_basis(M, typeof(p)),
         rng::AbstractRNG = default_rng(),
         callbacks = Dict{Symbol, Function}(),
+        warn_nonpositive_eigenvalues::Symbol = :Once,
         kwargs..., #collect rest
     ) where {O <: Union{AbstractManifoldCostObjective, AbstractDecoratedManifoldObjective}}
     keywords_accepted(cma_es!; kwargs...)
@@ -513,6 +540,7 @@ function cma_es!(
         vector_transport_method = vector_transport_method,
         basis = basis,
         rng = rng,
+        warn_nonpositive_eigenvalues = warn_nonpositive_eigenvalues,
     )
 
     d_state = decorate_state!(state; kwargs...)
