@@ -24,6 +24,7 @@ $(_fields(:callbacks; add_properties = [:as_dict]))
 * `population`                  population of the current generation
 * `ys_c`                        coordinates of random vectors for the current generation
 * `covariance_matrix`           coordinates of the covariance matrix
+* `initial_covariance_matrix`   the covariance matrix the solver starts from; [`initialize_solver!`](@ref) resets `covariance_matrix` to it
 * `last_variances`              eigenvalues of `covariance_matrix` from the previous iteration, used to replace nonpositive eigenvalues
 * `covariance_matrix_eigen`     eigen decomposition of `covariance_matrix`
 * `covariance_matrix_cond`      condition number of `covariance_matrix`, updated after eigen decomposition
@@ -43,6 +44,9 @@ $(_fields(:stopping_criterion; name = "stop"))
 $(_fields(:vector_transport_method))
 * `basis`                       a real coefficient basis for covariance matrix
 * `rng`                         RNG for generating new points
+* `warn_nonpositive_eigenvalues` how often to warn when the covariance matrix has nonpositive eigenvalues:
+  `:Once` per solver run (default), `:Always`, that is in every iteration it happens, or `:Never`
+* `nonpositive_eigenvalues_warned` whether that warning was already issued in the current run
 
 # Constructor
 
@@ -59,7 +63,7 @@ $(_fields(:vector_transport_method))
         c_m::TParams,
         d_σ::TParams,
         stop::TStopping,
-        covariance_matrix::Matrix{TParams},
+        covariance_matrix::AbstractMatrix,
         σ::TParams,
         recombination_weights::Vector{TParams};
         callbacks=Dict{Symbol, Function}(),
@@ -67,6 +71,7 @@ $(_fields(:vector_transport_method))
         vector_transport_method::TVTM=default_vector_transport_method(M, typeof(p_m)),
         basis::TB=default_basis(M, typeof(p_m)),
         rng::TRng=default_rng(),
+        warn_nonpositive_eigenvalues::Symbol=:Once,
     ) where {
         P,
         TParams<:Real,
@@ -76,6 +81,10 @@ $(_fields(:vector_transport_method))
         TB<:AbstractBasis,
         TRng<:AbstractRNG,
     }
+
+The `covariance_matrix` is the one the solver starts from, in coordinates with respect to `basis`,
+so of size ``n×n`` with `n = number_of_coordinates(M, basis)`. It has to be symmetric positive definite.
+The state stores a copy of it as `initial_covariance_matrix`.
 
 # See also
 
@@ -102,6 +111,7 @@ mutable struct CMAESState{
     population::Vector{P}
     ys_c::Vector{Vector{TParams}}
     covariance_matrix::Matrix{TParams}
+    initial_covariance_matrix::Matrix{TParams}
     last_variances::Vector{TParams}
     covariance_matrix_eigen::Eigen{TParams, TParams, Matrix{TParams}, Vector{TParams}}
     covariance_matrix_cond::TParams
@@ -120,6 +130,23 @@ mutable struct CMAESState{
     vector_transport_method::TVTM
     basis::TB
     rng::TRng
+    warn_nonpositive_eigenvalues::Symbol
+    nonpositive_eigenvalues_warned::Bool
+end
+
+function _cma_es_covariance_matrix(::Type{T}, C::UniformScaling, n::Int) where {T}
+    return _cma_es_covariance_matrix(T, Matrix{T}(C, n, n), n)
+end
+function _cma_es_covariance_matrix(::Type{T}, C::AbstractMatrix, n::Int) where {T}
+    size(C) == (n, n) || throw(
+        DimensionMismatch(
+            "The initial covariance matrix has to be of size ($n, $n), the number of coordinates of the basis, but it is of size $(size(C))."
+        )
+    )
+    isposdef(C) || throw(
+        ArgumentError("The initial covariance matrix has to be symmetric positive definite.")
+    )
+    return Matrix{T}(C)
 end
 
 function CMAESState(
@@ -135,7 +162,7 @@ function CMAESState(
         c_m::TParams,
         d_σ::TParams,
         stop::TStopping,
-        covariance_matrix::Matrix{TParams},
+        covariance_matrix::AbstractMatrix,
         σ::TParams,
         recombination_weights::Vector{TParams};
         callbacks::C = Dict{Symbol, Function}(),
@@ -143,6 +170,7 @@ function CMAESState(
         vector_transport_method::TVTM = default_vector_transport_method(M, typeof(p_m)),
         basis::TB = default_basis(M, P),
         rng::TRng = default_rng(),
+        warn_nonpositive_eigenvalues::Symbol = :Once,
     ) where {
         P,
         TParams <: Real,
@@ -160,7 +188,8 @@ function CMAESState(
     @assert μ_eff >= 1
     @assert μ_eff <= μ
     @assert sum(recombination_weights[1:μ]) ≈ 1
-    cov_eig = eigen(covariance_matrix)
+    C0 = _cma_es_covariance_matrix(TParams, covariance_matrix, n_coords)
+    cov_eig = eigen(Symmetric(C0))
 
     return CMAESState{P, TParams, TStopping, TRetraction, TVTM, TB, TRng, C}(
         # the input point stores the result (best visited); the mean roams on a copy
@@ -179,7 +208,8 @@ function CMAESState(
         stop,
         [allocate(M, p_m) for _ in 1:λ],
         [similar(Vector{Float64}, n_coords) for _ in 1:λ],
-        covariance_matrix,
+        copy(C0),
+        C0,
         copy(cov_eig.values),
         cov_eig,
         1.0,
@@ -198,6 +228,8 @@ function CMAESState(
         vector_transport_method,
         basis,
         rng,
+        warn_nonpositive_eigenvalues,
+        false,
     )
 end
 
@@ -208,9 +240,10 @@ function set_iterate!(state::CMAESState, M, p)
 end
 function Base.show(io::IO, s::CMAESState)
     print(io, "CMAESState(M, ", s.p_m, ", ", s.μ, ", ", s.λ, ", ", s.μ_eff, ", ", s.c_1, ", ", s.c_c, ", ", s.c_μ, ", ", s.c_σ, ", ", s.c_m, ", ", s.d_σ, ", ")
-    print(io, status_summary(s.stop; context = :short), ", ", s.covariance_matrix, ", ", s.σ, ", ", s.recombination_weights, "; ")
+    print(io, status_summary(s.stop; context = :short), ", ", s.initial_covariance_matrix, ", ", s.σ, ", ", s.recombination_weights, "; ")
     print(io, "callbacks = ", s.callbacks, ", retraction_method = ", s.retraction_method, ", vector_transport_method = ", s.vector_transport_method)
-    return print(io, ", basis = ", s.basis, ", rng = ", s.rng, ")")
+    print(io, ", basis = ", s.basis, ", rng = ", s.rng)
+    return print(io, ", warn_nonpositive_eigenvalues = :", s.warn_nonpositive_eigenvalues, ")")
 end
 
 function status_summary(s::CMAESState; context::Symbol = :default)
@@ -234,6 +267,7 @@ function status_summary(s::CMAESState; context::Symbol = :default)
     * retraction method:         $(s.retraction_method)
     * vector transport method:   $(s.vector_transport_method)
     * basis:                     $(s.basis)
+    * warn_nonpositive_eigenvalues: $(s.warn_nonpositive_eigenvalues)
 
     ## Current values
     * p_obj:                      $(s.p_obj)
@@ -253,10 +287,28 @@ end
 get_iterate(s::CMAESState) = s.p
 
 function initialize_solver!(::AbstractManoptProblem, s::CMAESState)
+    s.nonpositive_eigenvalues_warned = false
+    # start from the initial covariance matrix, not from the one adapted in a previous run
+    copyto!(s.covariance_matrix, s.initial_covariance_matrix)
     s.covariance_matrix_eigen = eigen(Symmetric(s.covariance_matrix))
-    s.deviations .= sqrt.(s.covariance_matrix_eigen.values)
-    s.covariance_matrix_cond =
-        maximum(s.covariance_matrix_eigen.values) / minimum(s.covariance_matrix_eigen.values)
+    D2 = s.covariance_matrix_eigen.values
+    s.last_variances .= D2
+    # rounding can make eigenvalues slightly negative; `step_solver!` replaces those
+    # before sampling, so the deviations are only an estimate here
+    s.deviations .= sqrt.(max.(D2, 0))
+    min_eigval, max_eigval = extrema(abs.(D2))
+    s.covariance_matrix_cond = max_eigval / min_eigval
+    return s
+end
+function _warn_nonpositive_eigenvalues!(s::CMAESState)
+    (s.warn_nonpositive_eigenvalues === :Never) && return s
+    (s.warn_nonpositive_eigenvalues === :Once && s.nonpositive_eigenvalues_warned) && return s
+    msg = "Covariance matrix has nonpositive eigenvalues; try reformulating the objective, modifying stopping criteria or adjusting optimization parameters to avoid this."
+    if s.warn_nonpositive_eigenvalues === :Once
+        msg *= " Further warnings of this kind are suppressed for this run, set `warn_nonpositive_eigenvalues = :Always` to get all of them."
+    end
+    @warn msg
+    s.nonpositive_eigenvalues_warned = true
     return s
 end
 function step_solver!(mp::AbstractManoptProblem, s::CMAESState, k::Int)
@@ -269,7 +321,7 @@ function step_solver!(mp::AbstractManoptProblem, s::CMAESState, k::Int)
     D2, B = s.covariance_matrix_eigen # assuming eigendecomposition has already been completed
     min_eigval, max_eigval = extrema(abs.(D2))
     if minimum(D2) <= 0
-        @warn "Covariance matrix has nonpositive eigenvalues; try reformulating the objective, modifying stopping criteria or adjusting optimization parameters to avoid this."
+        _warn_nonpositive_eigenvalues!(s)
         # replace nonpositive variances with last positive entries; this is the approach used by pycma
         nonpos_inds = D2 .<= 0
         D2[nonpos_inds] .= s.last_variances[nonpos_inds]
@@ -391,8 +443,14 @@ $(_args([:M, :f, :p]))
 $(_kwargs(:stopping_criterion; default = "default_cma_es_stopping_criterion(M, λ; tol_fun=tol_fun, tol_x=tol_x)"))
 $(_kwargs(:callbacks; add_properties = [:process_note]))
 $(_kwargs([:retraction_method, :vector_transport_method]))
+* `initial_covariance_matrix=I`: the covariance matrix to start from, in coordinates with respect to `basis`;
+  a symmetric positive definite matrix of size ``n×n`` with `n = number_of_coordinates(M, basis)`,
+  or a multiple of the identity like `4I`
 * `basis=`[`default_basis`](@extref `ManifoldsBase.default_basis-Union{Tuple{T}, Tuple{AbstractManifold, Type{T}}} where T`)`(M, typeof(p))`: a basis used to represent the covariance matrix in coordinates
 * `rng=default_rng()`: random number generator for generating new points on `M`
+* `warn_nonpositive_eigenvalues=:Once`: how often to warn when the covariance matrix has nonpositive
+  eigenvalues, which are then replaced by the last positive ones: `:Once` per solver run,
+  `:Always`, that is in every iteration it happens, or `:Never`
 
 $(_note(:OtherKeywords))
 
@@ -456,6 +514,8 @@ function cma_es!(
         basis::AbstractBasis = default_basis(M, typeof(p)),
         rng::AbstractRNG = default_rng(),
         callbacks = Dict{Symbol, Function}(),
+        initial_covariance_matrix::Union{AbstractMatrix, UniformScaling} = I,
+        warn_nonpositive_eigenvalues::Symbol = :Once,
         kwargs..., #collect rest
     ) where {O <: Union{AbstractManifoldCostObjective, AbstractDecoratedManifoldObjective}}
     keywords_accepted(cma_es!; kwargs...)
@@ -491,7 +551,7 @@ function cma_es!(
     # unify the number type of all parameters of the state
     R = promote_type(typeof.((μ_eff, c_1, c_c, c_μ, c_σ, c_m, d_σ, σ))...)
     μ_eff, c_1, c_c, c_μ, c_σ, c_m, d_σ, σ = convert.(R, (μ_eff, c_1, c_c, c_μ, c_σ, c_m, d_σ, σ))
-    covariance_matrix = Matrix{R}(I, n_coords, n_coords)
+    covariance_matrix = _cma_es_covariance_matrix(R, initial_covariance_matrix, n_coords)
     state = CMAESState(
         M,
         p,
@@ -513,6 +573,7 @@ function cma_es!(
         vector_transport_method = vector_transport_method,
         basis = basis,
         rng = rng,
+        warn_nonpositive_eigenvalues = warn_nonpositive_eigenvalues,
     )
 
     d_state = decorate_state!(state; kwargs...)
