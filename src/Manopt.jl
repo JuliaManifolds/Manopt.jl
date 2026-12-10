@@ -23,8 +23,8 @@ using Glossaries
 using LinearAlgebra:
     Adjoint, Diagonal, I, Eigen, LinearAlgebra, PosDefException, Symmetric,
     cholesky, cond, dot,
-    eigen, eigmin, eigvals,
-    ldiv!, mul!, opnorm, tril
+    eigen, eigmin, eigvals, isposdef,
+    ldiv!, mul!, opnorm, tril, UniformScaling
 using ManifoldDiff:
     adjoint_differential_log_argument, adjoint_differential_log_argument!,
     differential_exp_argument, differential_exp_basepoint, differential_log_argument,
