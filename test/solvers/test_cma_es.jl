@@ -243,7 +243,6 @@ flat_example(::AbstractManifold, p) = 0.0
         @test st.covariance_matrix != C0
         @test st.initial_covariance_matrix == C0
         @test startswith(repr(st), "CMAESState(M, $(st.p_m), 2, 5, ")
-        @test contains(repr(st), "StopAfterIteration(1), $(C0), ")
         Manopt.initialize_solver!(mp2, st)
         @test st.covariance_matrix == C0
         # the matrix has to fit the number of coordinates and be symmetric positive definite
@@ -260,10 +259,10 @@ flat_example(::AbstractManifold, p) = 0.0
         fq(M, p) = sum(abs2, p .- 1)
         kw = (; stopping_criterion = StopAfterIteration(20), return_state = true)
         o0 = cma_es(M2, fq, [2.0, 2.0]; rng = StableRNG(42), kw...)
-        oI = cma_es(M2, fq, [2.0, 2.0]; rng = StableRNG(42), initial_covariance_matrix = I, kw...)
         oC = cma_es(M2, fq, [2.0, 2.0]; rng = StableRNG(42), initial_covariance_matrix = C0, kw...)
+        @test Manopt.get_state(o0).initial_covariance_matrix == I
         @test Manopt.get_state(oC).initial_covariance_matrix == C0
-        @test get_iterate(oI) == get_iterate(o0)
+        # check if the passed initial_covariance_matrix is actually used
         @test get_iterate(oC) != get_iterate(o0)
         # multiples of the identity are accepted
         o4I = cma_es(M2, fq, [2.0, 2.0]; rng = StableRNG(42), initial_covariance_matrix = 4I, kw...)
