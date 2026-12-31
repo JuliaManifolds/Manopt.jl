@@ -64,7 +64,9 @@ get_last_stepsize(ls::LineSearchesStepsize, ::Any...) = ls.last_stepsize
 """
     linesearches_get_max_alpha(ls)
 
-Get the maximum step size for `LineSearches.jl` line search `ls`.
+Get the maximum step size for `LineSearches.jl` line search `ls`. It is `Inf` for line
+searches that don't store the maximum step size inside.
+Note that [`LineSearchesStepsize`](@ref) independently applies a limit on the initial step size.
 """
 linesearches_get_max_alpha(ls)
 

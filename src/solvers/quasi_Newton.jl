@@ -303,7 +303,9 @@ $(_kwargs(:evaluation; add_properties = [:GradientExample]))
     include it when specifying a custom stopping criterion, since otherwise the solver
     keeps retrying from the same iterate until the custom criterion indicates to stop.
 * `memory_size::Int=min(manifold_dimension(M), 10)`: limited memory, number of ``s_k, y_k`` to store.
-   Set to a negative value to use a full memory (matrix) representation
+   Without memory, that is for `memory_size=0`, the direction is the (preconditioned) negative gradient.
+   Set to a negative value to use a full memory (matrix) representation. The matrix representation
+   currently does not support box constraints like those of a [`Hyperrectangle`](@extref `Manifolds.Hyperrectangle`).
 * `model_decrease_factor=1e-4`: on manifolds with box constraints, i.e. an anisotropic maximal
   step size like a [`Hyperrectangle`](@extref `Manifolds.Hyperrectangle`), the generalized
   Cauchy direction computed from the quasi-Newton direction is only used if it decreases the
@@ -439,6 +441,12 @@ function quasi_Newton!(
             )
         end
     else
+        has_anisotropic_max_stepsize(M) && @warn """
+        A quasi-Newton update that stores a full matrix currently does not take box constraints into account,
+        so the solver can stop at a point that is not stationary.
+        Use a limited memory update, that is a nonnegative `memory_size`, on the manifold
+        $(M).
+        """
         local_dir_upd = QuasiNewtonMatrixDirectionUpdate(
             M, direction_update, basis, initial_operator;
             initial_scale = initial_scale,
@@ -877,9 +885,9 @@ end
 
 function _drop_zero_rho_vectors!(d::QuasiNewtonLimitedMemoryDirectionUpdate)
     T = eltype(d.memory_s)
-    memory_size = capacity(d.memory_s)
-    new_scb = CircularBuffer{T}(memory_size)
-    new_ycb = CircularBuffer{T}(memory_size)
+    memory_size = _memory_size(d)
+    new_scb = _memory_buffer(T, memory_size)
+    new_ycb = _memory_buffer(T, memory_size)
     new_ρ = similar(d.ρ)
     fill!(new_ρ, 0)
     j = 1
@@ -906,9 +914,9 @@ function update_hessian!(
         mp::AbstractManoptProblem, st::AbstractManoptSolverState, p_old, ::Int;
         cautious_bound = nothing,
     ) where {U <: InverseBFGS}
-    (capacity(d.memory_s) == 0) && return d
+    (_memory_size(d) == 0) && return d
     # only transport the first if it does not get overwritten at the end
-    start = length(d.memory_s) == capacity(d.memory_s) ? 2 : 1
+    start = isfull(d.memory_s) ? 2 : 1
     M = get_manifold(mp)
     p = get_iterate(st)
     reforming_required = false

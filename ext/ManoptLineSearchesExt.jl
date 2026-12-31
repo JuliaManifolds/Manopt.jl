@@ -7,6 +7,8 @@ using LineSearches
 
 Manopt.linesearches_get_max_alpha(ls::LineSearches.HagerZhang) = ls.alphamax
 Manopt.linesearches_get_max_alpha(ls::LineSearches.MoreThuente) = ls.alphamax
+# these two never exceed the initial step size, which is limited in the line search below
+Manopt.linesearches_get_max_alpha(::Union{LineSearches.BackTracking, LineSearches.Static}) = Inf
 
 function Manopt.linesearches_set_max_alpha(ls::LineSearches.HagerZhang{T, Tm}, max_alpha::Real) where {T, Tm}
     return HagerZhang{T, Tm}(
@@ -35,6 +37,8 @@ function Manopt.linesearches_set_max_alpha(ls::LineSearches.MoreThuente{T}, max_
         cache = ls.cache
     )
 end
+
+Manopt.linesearches_set_max_alpha(ls::Union{LineSearches.BackTracking, LineSearches.Static}, ::Real) = ls
 
 function (cs::Manopt.LineSearchesStepsize)(
         mp::AbstractManoptProblem,

@@ -673,16 +673,17 @@ function QuasiNewtonLimitedMemoryDirectionUpdate(
         Proj,
         G <: Union{<:Real, Nothing},
     }
-    s = isnothing(initial_scale) ? (p, initial_vector) : (p, initial_vector, initial_scale)
-    mT = real(allocate_result_type(M, QuasiNewtonLimitedMemoryDirectionUpdate, s))
+    # `initial_scale` is converted to the number type of the point and the vector, so that its
+    # default, a `Float64`, does not change the number type of the whole update
+    mT = float(real(allocate_result_type(M, QuasiNewtonLimitedMemoryDirectionUpdate, (p, initial_vector))))
     m1 = zeros(mT, memory_size)
     m2 = zeros(mT, memory_size)
     _initial_state = !isnothing(initial_scale) ? convert(mT, initial_scale) : initial_scale
     return QuasiNewtonLimitedMemoryDirectionUpdate{
         NT, T, mT, typeof(m1), typeof(_initial_state), VTM, Proj,
     }(
-        CircularBuffer{T}(memory_size),
-        CircularBuffer{T}(memory_size),
+        _memory_buffer(T, memory_size),
+        _memory_buffer(T, memory_size),
         m1,
         m2,
         _initial_state,
@@ -693,6 +694,10 @@ function QuasiNewtonLimitedMemoryDirectionUpdate(
         "",
     )
 end
+# a `CircularBuffer` needs a positive capacity, so without memory a buffer is stored that stays empty
+_memory_buffer(::Type{T}, memory_size::Int) where {T} = CircularBuffer{T}(max(memory_size, 1))
+# the number of pairs that can be stored
+_memory_size(d::QuasiNewtonLimitedMemoryDirectionUpdate) = length(d.ρ)
 get_message(d::QuasiNewtonLimitedMemoryDirectionUpdate) = d.message
 function status_summary(
         d::QuasiNewtonLimitedMemoryDirectionUpdate{T}; context::Symbol = :default
@@ -700,13 +705,13 @@ function status_summary(
     (context === :short) && return repr(d)
     scale = isnothing(d.initial_scale) ? "deactivated" : "$(d.initial_scale)"
     (context === :inline) &&
-        return "A limited memory $(T) direction update of memory size $(capacity(d.memory_s))."
+        return "A limited memory $(T) direction update of memory size $(_memory_size(d))."
     return """
     A limited memory quasi Newton direction update
 
     ## Parameters
     * update rule:                    $(_MANOPT_INDENT)$(T)
-    * memory size:                    $(_MANOPT_INDENT)$(capacity(d.memory_s))
+    * memory size:                    $(_MANOPT_INDENT)$(_memory_size(d))
     * currently stored:               $(_MANOPT_INDENT)$(length(d.memory_s))
     * initial scaling:                $(_MANOPT_INDENT)$(scale)
     * projection:                     $(_MANOPT_INDENT)$(d.project! === copyto! ? "none" : "$(d.project!)")
@@ -798,7 +803,7 @@ function initialize_update!(d::QuasiNewtonLimitedMemoryDirectionUpdate)
 end
 
 function show(io::IO, qns::QuasiNewtonLimitedMemoryDirectionUpdate)
-    return print(io, "QuasiNewtonLimitedMemoryDirectionUpdate with memory size $(capacity(qns.memory_s)) and $(qns.vector_transport_method) as vector transport.")
+    return print(io, "QuasiNewtonLimitedMemoryDirectionUpdate with memory size $(_memory_size(qns)) and $(qns.vector_transport_method) as vector transport.")
 end
 
 
@@ -922,7 +927,7 @@ function QuasiNewtonLimitedMemoryBoxDirectionUpdate(
     model_decrease_factor < 0 && throw(
         DomainError(model_decrease_factor, "The model decrease factor must be nonnegative.")
     )
-    memory_size = capacity(qn_du.memory_s)
+    memory_size = _memory_size(qn_du)
     M_11 = zeros(F, memory_size, memory_size)
     M_21 = zeros(F, memory_size, memory_size)
     M_22 = zeros(F, memory_size, memory_size)
@@ -1390,16 +1395,18 @@ function update_current_scale!(M::AbstractManifold, p, gh::QuasiNewtonLimitedMem
     if (last_safe_index == -1)
         # All memory yield zero inner products
         gh.current_scale = inv(_box_initial_scale(gh))
-        gh.M_11 = fill(0.0, 0, 0)
-        gh.M_21 = fill(0.0, 0, 0)
-        gh.M_22 = fill(0.0, 0, 0)
+        gh.M_11 = zeros(eltype(gh.M_11), 0, 0)
+        gh.M_21 = zeros(eltype(gh.M_21), 0, 0)
+        gh.M_22 = zeros(eltype(gh.M_22), 0, 0)
         return gh
     end
 
     invA = Diagonal([-ri for ri in gh.qn_du.ρ if !iszero(ri)])
     num_nonzero_rho = count(!iszero, gh.qn_du.ρ)
 
-    Lk = LowerTriangular(zeros(num_nonzero_rho, num_nonzero_rho))
+    # the matrix inverted below can be ill-conditioned, so it is computed at least in `Float64`
+    T = promote_type(Float64, eltype(gh.M_22))
+    Lk = LowerTriangular(zeros(T, num_nonzero_rho, num_nonzero_rho))
 
     # total scaling factor for the initial Hessian
     # written this way to avoid floating point overflow (when ynorm is finite but ynorm^2 is Inf)
@@ -1407,7 +1414,7 @@ function update_current_scale!(M::AbstractManifold, p, gh::QuasiNewtonLimitedMem
     ynorm = norm(M, p, gh.qn_du.memory_y[last_safe_index])
     gh.current_scale = ((gh.qn_du.ρ[last_safe_index] * ynorm) * ynorm) / _box_initial_scale(gh)
 
-    tsksk = Symmetric(zeros(num_nonzero_rho, num_nonzero_rho))
+    tsksk = Symmetric(zeros(T, num_nonzero_rho, num_nonzero_rho))
     ii = 1
     # fill Dk and Lk
     for i in 1:m
@@ -1482,7 +1489,7 @@ function update_hessian!(
         k::Int;
         kwargs...,
     )
-    (capacity(gh.qn_du.memory_s) == 0) && return gh
+    (_memory_size(gh.qn_du) == 0) && return gh
     update_hessian!(gh.qn_du, mp, st, p_old, k; kwargs...)
     update_current_scale!(get_manifold(mp), get_iterate(st), gh)
     return gh
@@ -1814,7 +1821,7 @@ function GeneralizedCauchyDirectionSubsolver(
     )
     bounds_indices = get_bounds_index(M)
     TInd = eltype(bounds_indices)
-    TF = number_eltype(p)
+    TF = float(real(number_eltype(p)))
     F_list = Tuple{TF, TInd}[]
     sizehint!(F_list, length(bounds_indices) + 1)
     ordering = Base.By(first)
@@ -1830,7 +1837,7 @@ end
 
 function collect_isotropic_limits!(M::ProductManifold, F_list::Vector{<:Tuple{TF, Any}}, p, d)::Tuple{Bool, TF} where {TF <: Real}
     has_finite_limit = false
-    smallest_positive_limit = Inf
+    smallest_positive_limit = convert(TF, Inf)
     map(M.manifolds, submanifold_components(M, p), submanifold_components(M, d)) do Mi, p_i, d_i
         if !has_anisotropic_max_stepsize(Mi)
             tms = directional_max_stepsize(Mi, p_i, d_i)
@@ -1896,7 +1903,8 @@ function find_generalized_cauchy_direction!(
     has_finite_limit, smallest_positive_limit = collect_isotropic_limits!(M, F_list, p, d)
     # anisotropic limits
     for i in bounds_indices
-        sbi = get_stepsize_bound(M, p, d, i)::TF
+        # the bounds of `M` can have another number type than `p`
+        sbi = convert(TF, get_stepsize_bound(M, p, d, i))::TF
 
         if sbi > 0
             push!(F_list, (sbi, i))
@@ -1914,19 +1922,19 @@ function find_generalized_cauchy_direction!(
     isempty(F_list) && push!(F_list, (convert(TF, Inf), -1))
     heapify!(F_list, ordering)
 
-    f_prime = inner(M, p, X, d_projected)
-    f_double_prime = hessian_value_diag(gcd.ha, M, p, d_projected)
+    f_prime = convert(TF, real(inner(M, p, X, d_projected)))::TF
+    f_double_prime = convert(TF, real(hessian_value_diag(gcd.ha, M, p, d_projected)))::TF
 
     # `f_prime ≥ 0`: `d_projected` is not a descent direction of the model;
     # `f_double_prime = 0`: `d_projected` vanishes (the Hessian approximation is positive definite).
     # Return the zero vector so that the result cannot be mistaken for a descent direction.
     if f_prime >= 0 || iszero(f_double_prime)
         zero_vector!(M, d_out, p)
-        return (:not_found, NaN)
+        return (:not_found, convert(TF, NaN))
     end
 
     dt_min = -f_prime / f_double_prime
-    t_old = 0.0
+    t_old = zero(TF)
 
     t_current, b = heappop!(F_list, ordering)
     dt = t_current - t_old
@@ -1934,20 +1942,22 @@ function find_generalized_cauchy_direction!(
     init_updater!(M, gcd.hessian_segment_updater, p, d_projected, gcd.ha)
     # b can be -1 if it corresponds to the max stepsize limit on the manifold part
     while dt_min > dt && b != -1
-        db = get_at_bound_index(M, d_projected, b)::TF
-        gb = get_at_bound_index(M, X, b)::TF
+        db = convert(TF, get_at_bound_index(M, d_projected, b))::TF
+        gb = convert(TF, get_at_bound_index(M, X, b))::TF
 
-        hv_eb_dz, hv_eb_d = gcd.hessian_segment_updater(M, p, t_current, dt, b, db, gcd.ha)::Tuple{TF, TF}
+        hv_eb_dz, hv_eb_d = convert(
+            Tuple{TF, TF}, gcd.hessian_segment_updater(M, p, t_current, dt, b, db, gcd.ha)
+        )::Tuple{TF, TF}
 
         f_prime += dt * f_double_prime - db * (gb + hv_eb_dz)
-        f_double_prime += (2 * -db * hv_eb_d) + db^2 * hessian_value_diag(gcd.ha, M, p, UnitVector(b))
+        f_double_prime += (2 * -db * hv_eb_d) + db^2 * convert(TF, hessian_value_diag(gcd.ha, M, p, UnitVector(b)))
 
         t_old = t_current
 
         # If f_prime is 0, we've found the local minimizer (GCD)
         if iszero(f_prime) || iszero(f_double_prime)
             # It means that GCD is at the beginning of the t_current, so we want to set dt_min to 0 (stay in the point)
-            dt_min = 0.0
+            dt_min = zero(TF)
             break
         end
 
@@ -1960,19 +1970,19 @@ function find_generalized_cauchy_direction!(
     # the isotropic limit was reached before the minimizer of the current segment: stop there
     (b == -1) && (dt_min = min(dt_min, dt))
 
-    dt_min = max(dt_min, 0.0)
+    dt_min = max(dt_min, zero(TF))
     t_old = t_old + dt_min
     copyto!(M, d_out, d_projected)
     d_out .*= t_old
     # by construction, there is no bound achievable before stepsize 1.0 in direction d_out
     # there first bound after that is achieved at smallest_positive_limit / t_old
-    max_feasible_stepsize = max(1.0, smallest_positive_limit / t_old)
+    max_feasible_stepsize = max(one(TF), smallest_positive_limit / t_old)
 
     set_stepsize_bound!(M, d_out, p, d_projected, t_old)
     if has_finite_limit
         return (:found_limited, max_feasible_stepsize)
     else
-        return (:found_unlimited, Inf)
+        return (:found_unlimited, convert(TF, Inf))
     end
 end
 
@@ -2005,7 +2015,7 @@ end
 function MaxStepsizeInDirectionSubsolver(M::AbstractManifold, p)
     bounds_indices = get_bounds_index(M)
     TInd = eltype(bounds_indices)
-    TF = number_eltype(p)
+    TF = float(real(number_eltype(p)))
     F_list = Tuple{TF, TInd}[]
     sizehint!(F_list, length(bounds_indices) + 1)
     return MaxStepsizeInDirectionSubsolver{Tuple{TF, TInd}, typeof(bounds_indices)}(F_list, bounds_indices)
@@ -2040,7 +2050,8 @@ function find_max_stepsize_in_direction(
     has_finite_limit, smallest_positive_limit = collect_isotropic_limits!(M, F_list, p, d)
     # anisotropic limits
     for i in bounds_indices
-        sbi = get_stepsize_bound(M, p, d, i)::TF
+        # the bounds of `M` can have another number type than `p`
+        sbi = convert(TF, get_stepsize_bound(M, p, d, i))::TF
 
         if sbi > 0
             push!(F_list, (sbi, i))
@@ -2052,12 +2063,12 @@ function find_max_stepsize_in_direction(
     end
 
     if isempty(F_list)
-        return (:not_found, NaN)
+        return (:not_found, convert(TF, NaN))
     end
     if has_finite_limit
         return (:found_limited, smallest_positive_limit)
     else
-        return (:found_unlimited, Inf)
+        return (:found_unlimited, convert(TF, Inf))
     end
 
 end

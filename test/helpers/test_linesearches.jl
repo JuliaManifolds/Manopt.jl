@@ -78,5 +78,23 @@ using Test
             nls2 = Manopt.linesearches_set_max_alpha(ls, Inf)
             @test Manopt.linesearches_get_max_alpha(nls2) == Inf
         end
+        # `BackTracking` and `Static` don't have a built-in maximum step size, and they never exceed the initial step size
+        st_box = QuasiNewtonState(M; p = x0)
+        initialize_solver!(mp, st_box)
+        for ls in (LineSearches.BackTracking(), LineSearches.Static())
+            @test Manopt.linesearches_get_max_alpha(ls) == Inf
+            @test Manopt.linesearches_set_max_alpha(ls, 0.5) === ls
+            lss = Manopt.LineSearchesStepsize(M, ls)
+            X = -get_gradient(st_box)
+            @test 0 < lss(mp, st_box, 1, X; stop_when_stepsize_exceeds = 1.0e-3) <= 1.0e-3
+        end
+        box = Hyperrectangle(zeros(2), ones(2))
+        for ls in (LineSearches.BackTracking(), LineSearches.HagerZhang(), LineSearches.MoreThuente())
+            q = quasi_Newton(
+                box, (M, p) -> sum(abs2, p - [0.5, 2.0]), (M, p) -> 2 * (p - [0.5, 2.0]), zeros(2);
+                stepsize = Manopt.LineSearchesStepsize(box, ls),
+            )
+            @test isapprox(q, [0.5, 1.0]; atol = 1.0e-6)
+        end
     end
 end
