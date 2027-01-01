@@ -21,6 +21,13 @@ using RecursiveArrayTools
         p = [0.0, 1.0]; d = [0.0, 0.0]
         @test Manopt.get_stepsize_bound(M, p, d, 1) ≈ Inf
         @test Manopt.get_stepsize_bound(M, p, d, 2) ≈ Inf
+
+        # the number type does not depend on the direction
+        for T in (Float32, Float64, BigFloat), v in (-1, 0, 1)
+            N = Hyperrectangle(T[-1], T[3])
+            @test @inferred(Manopt.get_stepsize_bound(N, T[0], T[v], 1)) isa T
+        end
+        @test Manopt.get_stepsize_bound(Hyperrectangle([0], [1]), [0], [0], 1) === Inf
     end
 
     @testset "set_stepsize_bound!" begin
@@ -811,12 +818,85 @@ end
         c = [0.3, 0.5, 0.2]
         fq(M, p) = 0.5 * sum(abs2, p - c)
         grad_fq(M, p) = p - c
-        for memory_size in [3, -1]
-            q = quasi_Newton(
-                N, fq, grad_fq, zeros(3);
-                memory_size = memory_size, stopping_criterion = StopAfterIteration(6),
+        q = quasi_Newton(
+            N, fq, grad_fq, zeros(3); memory_size = 3, stopping_criterion = StopAfterIteration(6),
+        )
+        @test isapprox(N, q, c)
+        # a full matrix update ignores the bounds, which are not active here, and warns about that
+        q2 = @test_logs (:warn, r"does not take box constraints into account") quasi_Newton(
+            N, fq, grad_fq, zeros(3); memory_size = -1, stopping_criterion = StopAfterIteration(6),
+        )
+        @test isapprox(N, q2, c)
+    end
+end
+
+@testset "Number types with box constraints" begin
+    A = [3 -1 0; -1 3 -1; 0 -1 3]
+    b = [1, -8, 9]
+    f(M, p) = dot(p, A, p) / 2 - dot(b, p)
+    grad_f(M, p) = A * p - b
+    # the variables are free, at the lower bound and at the upper bound, respectively
+    solution = [0.0, -1.0, 1.0]
+
+    @testset "$T with $name" for T in (Float32, Float64, BigFloat), (name, kwargs) in (
+                "default arguments" => (;),
+                "an initial scale" => (; initial_scale = 2),
+                "a preconditioner" => (; preconditioner = (M, p, X) -> X ./ 3),
+                "cautious updates" => (; cautious_update = true),
+                "the rule of Byrd et al." => (; nonpositive_curvature_behavior = :byrd),
+                "restarts" => (; linesearch_failure_behavior = :restart),
+                "ArmijoLinesearch" => (; stepsize = ArmijoLinesearch()),
+                "CubicBracketingLinesearch" => (; stepsize = CubicBracketingLinesearch()),
+                "one pair in the memory" => (; memory_size = 1),
+                "no memory" => (; memory_size = 0),
             )
-            @test isapprox(N, q, c)
+        M = Hyperrectangle(fill(-one(T), 3), fill(one(T), 3))
+        for p in (zeros(T, 3), T[1, 0, -1])
+            q = quasi_Newton(M, f, grad_f, p; kwargs...)
+            @test q isa Vector{T}
+            @test isapprox(q, solution; atol = 1.0e-3)
         end
+    end
+
+    @testset "Points and bounds of different types" begin
+        for (T, S) in ((Float32, Float64), (Float64, Float32), (Float64, Int))
+            q = quasi_Newton(Hyperrectangle(fill(-one(S), 3), fill(one(S), 3)), f, grad_f, zeros(T, 3))
+            @test q isa Vector{T}
+            @test isapprox(q, solution; atol = 1.0e-3)
+        end
+    end
+
+    @testset "Hyperrectangle × Sphere in $T" for T in (Float32, BigFloat)
+        M = ProductManifold(Hyperrectangle(fill(-one(T), 3), fill(one(T), 3)), Sphere(2))
+        fs(M, p) = f(M, p[M, 1]) + p[M, 2][3]
+        grad_fs(M, p) = project(M, p, ArrayPartition(grad_f(M, p[M, 1]), T[0, 0, 1]))
+        q = quasi_Newton(M, fs, grad_fs, ArrayPartition(zeros(T, 3), T[1, 0, 0]))
+        @test q.x isa NTuple{2, Vector{T}}
+        @test isapprox(q[M, 1], solution; atol = 1.0e-3)
+        @test isapprox(q[M, 2], [0, 0, -1]; atol = 1.0e-3)
+    end
+
+    @testset "Subsolvers in $T" for T in (Float32, BigFloat)
+        M = Hyperrectangle(T[0, 0], T[1, 2])
+        p = T[0, 0]
+        # the default of `initial_scale` is a `Float64` and does not change the number type
+        ha = QuasiNewtonLimitedMemoryBoxDirectionUpdate(QuasiNewtonLimitedMemoryDirectionUpdate(M, p, InverseBFGS(), 2))
+        @test ha.qn_du.initial_scale isa T
+        @test ha.current_scale isa T
+        gcd = Manopt.GeneralizedCauchyDirectionSubsolver(M, p, ha)
+        sdf = Manopt.MaxStepsizeInDirectionSubsolver(M, p)
+        for (d, status, status_max) in (
+                (T[1, 0], :found_limited, :found_limited),
+                (T[1, 1], :found_limited, :found_limited),
+                (T[-1, -1], :not_found, :not_found),
+            )
+            result, t = Manopt.find_generalized_cauchy_direction!(M, gcd, similar(d), p, d, -d)
+            @test (result, typeof(t)) === (status, T)
+            result, t = Manopt.find_max_stepsize_in_direction(M, sdf, p, d)
+            @test (result, typeof(t)) === (status_max, T)
+        end
+        N = Hyperrectangle(T[-Inf, -Inf], T[Inf, Inf])
+        @test Manopt.find_generalized_cauchy_direction!(N, gcd, zeros(T, 2), p, T[1, 0], T[-1, 0]) == (:found_unlimited, Inf)
+        @test Manopt.find_max_stepsize_in_direction(N, sdf, p, T[1, 0]) == (:found_unlimited, Inf)
     end
 end

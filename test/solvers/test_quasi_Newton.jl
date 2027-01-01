@@ -783,6 +783,26 @@ end
         @test isnan(dc32.projected_gradient_norm)
         @test dc32.projected_gradient_norm isa Float32
     end
+    @testset "Limited memory update without memory" begin
+        # this is a gradient descent with a preconditioner
+        M = Euclidean(2)
+        f(M, p) = (p[1] - 1)^2 + 10 * (p[2] + 2)^2
+        grad_f(M, p) = [2 * (p[1] - 1), 20 * (p[2] + 2)]
+        u = QuasiNewtonLimitedMemoryDirectionUpdate(M, zeros(2), InverseBFGS(), 0)
+        @test repr(u) == "QuasiNewtonLimitedMemoryDirectionUpdate with memory size 0 and ParallelTransport() as vector transport."
+        @test endswith(Manopt.status_summary(u; context = :inline), "of memory size 0.")
+        p = quasi_Newton(M, f, grad_f, zeros(2); memory_size = 0)
+        @test isapprox(p, [1, -2]; atol = 1.0e-6)
+        s = quasi_Newton(
+            M, f, grad_f, zeros(2);
+            memory_size = 0, preconditioner = (M, p, X) -> X ./ [2, 20], return_state = true,
+        )
+        @test isapprox(get_solver_result(s), [1, -2]; atol = 1.0e-6)
+        @test get_count(s, :Iterations) <= 2
+        @test isempty(s.direction_update.memory_s)
+        # the default memory size is the dimension of the manifold if that is small
+        @test quasi_Newton(Euclidean(0), (M, p) -> 1.0, (M, p) -> p, Float64[]) == Float64[]
+    end
     @testset "Byrd's rule on a complex manifold" begin
         Mc = Euclidean(2; field = ℂ)
         Ac = [2 im; -im 2]

@@ -45,6 +45,8 @@ for the bound index `i`. There are three cases:
 1. If `d[i] > 0`, the formula reads `(M.ub[i] - p[i]) / d[i]`.
 2. If `d[i] < 0`, the formula reads `(M.lb[i] - p[i]) / d[i]`.
 3. If `d[i] == 0`, the result is `Inf`.
+
+The number type of the result is the same in all three cases.
 """
 function Manopt.get_stepsize_bound(M::Hyperrectangle, p, d, i)
     if d[i] > 0
@@ -52,7 +54,7 @@ function Manopt.get_stepsize_bound(M::Hyperrectangle, p, d, i)
     elseif d[i] < 0
         return (M.lb[i] - p[i]) / d[i]
     else
-        return Inf
+        return oftype((M.ub[i] - p[i]) / oneunit(d[i]), Inf)
     end
 end
 
